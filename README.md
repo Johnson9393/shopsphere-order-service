@@ -1,4 +1,41 @@
-# Order Service
+# Order service
+
+The order service turns a cart into an order and publishes that fact for payment and notification. It is a Go service and listens on port 8004.
+
+## Where it sits
+
+```mermaid
+flowchart LR
+  browser[Browser] --> gw[api-gateway]
+  gw -->|/api/orders| order[order-service:8004]
+  order --> proxy[RDS Proxy]
+  proxy --> db["Aurora database env_orders"]
+  order --> mq[Amazon MQ]
+  mq --> payment[payment-service]
+  mq --> note[notification-service]
+```
+
+1. The browser calls `/api/orders` with the JWT.
+2. The gateway rewrites the path to `/api/v1/orders` and proxies to port 8004.
+3. The service writes the order to `{env}_orders` through the RDS Proxy.
+4. It publishes an event to Amazon MQ. Payment and notification consume that event.
+5. The order row is in Aurora, so pre-prod and prod replicate it to `us-west-1`. A message still sitting only in the queue is not part of that copy.
+
+## How this service is released
+
+The service repository holds the code, the Dockerfile, and the Helm chart. GitHub Actions is CI only.
+
+1. A pull request runs secret scanning, tests, Helm lint, and an image build. Trivy scans that image. The image is not pushed.
+2. A merge to `main` builds again, scans again, and pushes one tag to the dev ECR repository `dev-shopsphere-order-service`.
+3. The same workflow updates only `order-service/values/dev.yaml` in [shopsphere-gitops](https://github.com/Johnson9393/shopsphere-gitops). The write uses a short-lived GitHub App token.
+4. Argo CD in the dev cluster sees the new tag and syncs. QA, UAT, pre-prod, and prod do not change until a pull request in the GitOps repository copies that tag into the value file for that environment.
+5. `@Johnson9393/qa-team` owns the QA and UAT value files. `@Johnson9393/release-team` owns pre-prod and prod. Prod does not sync itself. A person presses Sync in Argo CD.
+
+The chart runs at least two replicas, spreads them across Availability Zones, keeps one pod available during a voluntary disruption, and scales up to six replicas when CPU stays above 70 percent.
+
+Dev, QA, and UAT pull from the non-prod account registry. Pre-prod and prod value files name the registry in the prod account. The platform repository is [shopsphere-infra](https://github.com/Johnson9393/shopsphere-infra).
+
+## Service reference
 
 Order management microservice built with Go and Gin framework. Handles order creation, status management, and publishes events to RabbitMQ.
 
